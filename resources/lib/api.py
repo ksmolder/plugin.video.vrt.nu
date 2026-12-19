@@ -1085,7 +1085,9 @@ def get_seasons_data(program_name):
                       objectId
                       title
                       introAction {
-                        ...tileFragment
+                        ... on ActionItem {
+                          ...actionItemFragment
+                        }
                         __typename
                       }
                       spotlight {
@@ -2822,6 +2824,8 @@ def convert_episode(episode, destination=None):
         program_type = 'series'
 
     # Aired
+    # NOTE: Avoid datetime.strptime() — on some Kodi/embedded Python builds
+    # (e.g. LibreELEC) it raises TypeError: 'NoneType' object is not callable.
     dutch_months = [
         'januari', 'februari', 'maart', 'april', 'mei', 'juni',
         'juli', 'augustus', 'september', 'oktober', 'november', 'december'
@@ -2832,12 +2836,17 @@ def convert_episode(episode, destination=None):
         None
     )
     if aired:
-        date_part = aired.split()[1]
-        fmt = '%d/%m/%Y' if date_part.count('/') == 2 else '%d/%m/%Y'
-        value = date_part if date_part.count('/') == 2 else f'{date_part}/{now.year}'
-        start_dt = datetime.strptime(value, fmt)
-        title_item.info_dict['aired'] = start_dt.strftime('%Y-%m-%d')
-        program_type = 'daily'
+        parts = aired.split()
+        date_part = parts[1] if len(parts) > 1 else parts[0]
+        # shortValue is typically "zo 15/11" or "zo 15/11/2026"
+        if date_part.count('/') == 1:
+            date_part = f'{date_part}/{now.year}'
+        try:
+            start_dt = dateutil.parser.parse(date_part, dayfirst=True)
+            title_item.info_dict['aired'] = start_dt.strftime('%Y-%m-%d')
+            program_type = 'daily'
+        except (ValueError, TypeError, OverflowError):
+            log(2, "Failed to parse aired date from '{aired}'", aired=aired)
 
     # Art
     thumb = ''
@@ -2954,6 +2963,10 @@ def convert_episodes(item_list, destination, end_cursor='', use_favorites=False,
                     prop_dict={'SpecialSort': 'bottom'},
                 )
             )
+
+        # One-off episode is sorted by label
+        if len(episodes) == 1:
+            sort = 'label'
 
     return episodes, sort, ascending
 
@@ -3144,7 +3157,7 @@ def get_programs(list_id=None, destination=None, end_cursor='', category=None, c
     while fetched < kodi_page_size:
         page_size = kodi_page_size - fetched
         api_data = get_entities(list_id=list_id, page_size=page_size, end_cursor=end_cursor)
-        paginated = api_data.get('data', {}).get('list', {}).get('paginatedItems', {})
+        paginated = ((api_data.get('data') or {}).get('list') or {}).get('paginatedItems') or {}
         edges = paginated.get('edges', [])
         page_info = paginated.get('pageInfo', {})
         item_list.extend(edges)
